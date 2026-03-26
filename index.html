@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My WPM Tracker</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: sans-serif; max-width: 600px; margin: 20px auto; padding: 10px; }
+        textarea { width: 100%; box-sizing: border-box; margin-bottom: 10px; }
+        #AllInput { height: 150px; }
+        #textInput { height: 150px; background-color: #f9fafb; }
+        
+        .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 15px; }
+        .chunk-controls { display: flex; align-items: center; gap: 10px; padding: 15px; background: #eef2ff; border-radius: 8px; margin-bottom: 20px; }
+        .backup-controls { display: flex; gap: 10px; margin-bottom: 20px; padding-top: 10px; border-top: 1px solid #ccc; }
+        .stats { font-size: 1.2rem; font-weight: bold; margin-bottom: 20px; }
+        canvas { margin-top: 30px; }
+    </style>
+</head>
+<body>
+
+    <h2>WPM Measuring Tool</h2>
+    <a href="https://www.notion.so/32dc4012de55808db8a1c1d7c205988a?v=32dc4012de558081a3a7000cac94b1a5&p=32dc4012de55801f8bdadd58eff8ba5b&pm=s" target="_blank">保存用Notionリンク</a>
+    
+    <h3>1. 全文ソース</h3>
+    <textarea id="AllInput" placeholder="ここに全文をペーストしてください..."></textarea>
+    
+    <div class="chunk-controls">
+        <label>一度に読む段落数: <input type="number" id="paraCount" value="1" min="1" style="width: 50px; padding: 5px;"></label>
+        <button id="nextParaBtn">🔽 次の段落を計測欄にセット</button>
+        <button id="previousParaBtn">⬆️ 前の段落を計測欄にセット</button>
+    </div>
+
+    <h3>2. 計測エリア</h3>
+    <textarea id="textInput" placeholder="上のボタンを押すと、ここに計測用の英文がセットされます。手動ペーストも可能です。"></textarea>
+    
+    <div class="controls">
+        <button id="startBtn">▶︎ スタート</button>
+        <button id="stopBtn" disabled>■ ストップ</button>
+        <button id="resetBtn">🔄 リセット</button>
+        <button id="deleteBtn">🗑 最新を削除</button>
+    </div>
+
+    <div class="backup-controls">
+        <button id="exportBtn">💾 記録をバックアップ (JSON)</button>
+        <button id="importBtn">📂 記録を復元する</button>
+        <input type="file" id="importFile" accept=".json" style="display: none;">
+    </div>
+
+    <div class="stats">
+        現在: <span id="currentWpm">0</span> WPM | 
+        平均: <span id="avgWpm">0</span> WPM
+    </div>
+
+    <canvas id="wpmChart"></canvas>
+
+    <script>
+        let startTime, timerInterval;
+        let records = JSON.parse(localStorage.getItem('wpmRecords')) || [];
+        
+        // 段落進行を管理する変数
+        let currentParaIndex = 0;
+
+        const allInput = document.getElementById('AllInput');
+        const textInput = document.getElementById('textInput');
+        const paraCountInput = document.getElementById('paraCount');
+        const nextParaBtn = document.getElementById('nextParaBtn');
+        const previousParaBtn = document.getElementById('previousParaBtn');
+        
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const deleteBtn = document.getElementById('deleteBtn');
+        const currentWpmDisplay = document.getElementById('currentWpm');
+        const avgWpmDisplay = document.getElementById('avgWpm');
+
+        const exportBtn = document.getElementById('exportBtn');
+        const importBtn = document.getElementById('importBtn');
+        const importFile = document.getElementById('importFile');
+
+        const ctx = document.getElementById('wpmChart').getContext('2d');
+        const chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: records.map((_, i) => i + 1),
+                datasets: [{ label: 'WPM履歴', data: records, borderColor: '#3b82f6', fill: false }]
+            }
+        });
+
+        function updateStats() {
+            if (records.length > 0) {
+                const avg = records.reduce((a, b) => a + b, 0) / records.length;
+                avgWpmDisplay.innerText = Math.round(avg);
+            } else {
+                avgWpmDisplay.innerText = 0;
+            }
+            chart.data.labels = records.map((_, i) => i + 1);
+            chart.data.datasets[0].data = records;
+            chart.update();
+            localStorage.setItem('wpmRecords', JSON.stringify(records));
+        }
+
+        // 全文が編集されたら、読み込み位置を先頭に戻す
+        allInput.addEventListener('input', () => {
+            currentParaIndex = 0;
+        });
+
+        // 段落をセットする共通関数
+        function setChunk() {
+            const paragraphs = allInput.value.split(/\n+/).map(p => p.trim()).filter(p => p.length > 0);
+            const count = parseInt(paraCountInput.value, 10) || 1;
+
+            if (paragraphs.length === 0) {
+                alert("全文入力欄にテキストがありません。");
+                return;
+            }
+
+            // 範囲外チェック
+            if (currentParaIndex < 0) currentParaIndex = 0;
+            if (currentParaIndex >= paragraphs.length) {
+                alert("最後の段落です。");
+                return;
+            }
+
+            const chunk = paragraphs.slice(currentParaIndex, currentParaIndex + count);
+            textInput.value = chunk.join('\n\n');
+            currentParaIndex += count; // 次の開始位置へ進める
+
+            // タイマーリセット
+            clearInterval(timerInterval);
+            currentWpmDisplay.innerText = "0";
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+        }
+
+        allInput.addEventListener('input', () => { currentParaIndex = 0; });
+
+        // 「次へ」ボタン
+        nextParaBtn.onclick = () => {
+            setChunk();
+        };
+
+        // 「前へ」ボタン
+        previousParaBtn.onclick = () => {
+            const count = parseInt(paraCountInput.value, 10) || 1;
+            
+            if (currentParaIndex <= count) {
+                alert("これ以上戻れません。最初の段落です。");
+                currentParaIndex = 0;
+                setChunk();
+                return;
+            }
+
+            // 2回分戻す（1つは現在の表示分、もう1つは一つ前の分）
+            currentParaIndex -= (count * 2);
+            setChunk();
+        };
+
+        startBtn.onclick = () => {
+            startTime = Date.now();
+            startBtn.disabled = true;
+            stopBtn.disabled = false;
+            timerInterval = setInterval(() => {
+                const elapsed = (Date.now() - startTime) / 1000;
+                const words = textInput.value.trim().split(/\s+/).filter(w => w.length > 0).length;
+                if (elapsed > 0) currentWpmDisplay.innerText = Math.round((words / elapsed) * 60);
+            }, 1000);
+        };
+
+        stopBtn.onclick = () => {
+            clearInterval(timerInterval);
+            const elapsed = (Date.now() - startTime) / 1000;
+            const words = textInput.value.trim().split(/\s+/).filter(w => w.length > 0).length;
+            const wpm = Math.round((words / elapsed) * 60);
+            
+            if (words > 0) {
+                records.push(wpm);
+                updateStats();
+            }
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+        };
+
+        resetBtn.onclick = () => {
+            textInput.value = "";
+            currentWpmDisplay.innerText = "0";
+            clearInterval(timerInterval);
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+        };
+
+        deleteBtn.onclick = () => {
+            records.pop();
+            updateStats();
+        };
+
+        exportBtn.onclick = () => {
+            if (records.length === 0) {
+                alert("保存するデータがありません。");
+                return;
+            }
+            const jsonString = JSON.stringify(records);
+            const blob = new Blob([jsonString], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = "wpm_backup.json";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        };
+
+        importBtn.onclick = () => importFile.click();
+
+        importFile.onchange = (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const importedData = JSON.parse(e.target.result);
+                    if (Array.isArray(importedData)) {
+                        records = importedData;
+                        updateStats();
+                        alert("過去の記録を無事に復元しました！");
+                    } else {
+                        alert("不正なファイル形式です。");
+                    }
+                } catch (err) {
+                    alert("データの解析に失敗しました。");
+                }
+            };
+            reader.readAsText(file);
+            event.target.value = '';
+        };
+
+        updateStats();
+    </script>
+</body>
+</html>
